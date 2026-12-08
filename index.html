@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<title>ストック探すくん</title>
+<script src="https://cdn.jsdelivr.net/npm/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: -apple-system, "Hiragino Sans", "Noto Sans JP", sans-serif;
+         background: #111; color: #fff; }
+  header { padding: 12px 16px; background: #c00; font-weight: bold; font-size: 18px; }
+  main { padding: 16px; max-width: 520px; margin: 0 auto; }
+  button { width: 100%; border: 0; border-radius: 14px; font-size: 22px; font-weight: bold;
+           padding: 22px; margin: 8px 0; cursor: pointer; }
+  .scan { background: #ffcc00; color: #111; }
+  .sub  { background: #333; color: #fff; font-size: 16px; padding: 14px; }
+  #reader { width: 100%; border-radius: 12px; overflow: hidden; margin: 8px 0; }
+  .card { background: #fff; color: #111; border-radius: 16px; padding: 18px; margin: 12px 0; }
+  .label { font-size: 14px; color: #666; }
+  .name { font-size: 20px; font-weight: bold; margin: 4px 0 12px; }
+  .loc { font-size: 40px; font-weight: 900; color: #c00; line-height: 1.2; margin: 4px 0; }
+  .memo { font-size: 16px; margin-top: 8px; }
+  .jan { font-size: 13px; color: #888; margin-top: 10px; }
+  .card img { width: 100%; max-height: 220px; object-fit: contain; margin-bottom: 8px; }
+  .err { background: #ffe0e0; color: #900; }
+  .row { display: flex; gap: 8px; }
+  input { width: 100%; font-size: 20px; padding: 14px; border-radius: 12px; border: 0; }
+  .status { font-size: 13px; color: #aaa; text-align: center; margin-top: 16px; }
+  .hidden { display: none; }
+  .list button { text-align: left; font-size: 16px; padding: 14px; background: #fff; color: #111; }
+</style>
+</head>
+<body>
+<header>🦖 ストック探すくん</header>
+<main>
+  <button class="scan" id="btnScan">📷 スキャン</button>
+  <div id="reader" class="hidden"></div>
+  <button class="sub hidden" id="btnStop">カメラを止める</button>
+
+  <div id="result"></div>
+
+  <div class="row">
+    <input id="q" inputmode="search" placeholder="JAN または 商品名で検索">
+  </div>
+  <div id="list" class="list"></div>
+
+  <label class="sub" style="display:block;text-align:center;border-radius:14px;margin-top:12px;padding:14px;background:#333;">
+    📸 写真から読み取る（カメラが動かない時）
+    <input type="file" accept="image/*" capture="environment" id="photo" class="hidden">
+  </label>
+
+  <div class="status" id="status">データ読み込み中…</div>
+</main>
+
+<script>
+/* ===== 設定：ここだけ書き換える ===== */
+// Googleスプレッドシートの「ウェブに公開」でCSV形式にしたURLを貼る（空ならサンプルデータで動く）
+const CSV_URL = "https://docs.google.com/spreadsheets/d/e/2PACX-1vTOfJs7ls_D6rhFbGfNFRx1zJB9cs2jz2rtappnuETiS-IU3JzF4uxRCh7btfl1mBtuVTAHUV8ZHPtV/pub?output=csv";
+/* ==================================== */
+
+const SAMPLE = [
+  { jan: "4900000000001", name: "サンプル商品A（Tシャツ M）", loc: "棚A-1", memo: "上段の青い箱", img: "" },
+  { jan: "4900000000002", name: "サンプル商品B（アクリルスタンド）", loc: "箱12", memo: "", img: "" },
+];
+
+let items = [];
+const $ = id => document.getElementById(id);
+const norm = s => String(s || "").replace(/[^0-9]/g, "");
+
+function parseCSV(text) {
+  const rows = []; let row = [], cur = "", q = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (q) {
+      if (c === '"') { if (text[i+1] === '"') { cur += '"'; i++; } else q = false; }
+      else cur += c;
+    } else if (c === '"') q = true;
+    else if (c === ",") { row.push(cur); cur = ""; }
+    else if (c === "\n") { row.push(cur); rows.push(row); row = []; cur = ""; }
+    else if (c !== "\r") cur += c;
+  }
+  if (cur || row.length) { row.push(cur); rows.push(row); }
+  return rows;
+}
+
+async function loadData() {
+  if (!CSV_URL) { items = SAMPLE; $("status").textContent = "サンプルデータで動作中"; return; }
+  try {
+    const res = await fetch(CSV_URL + (CSV_URL.includes("?") ? "&" : "?") + "t=" + Date.now());
+    const rows = parseCSV(await res.text());
+    const h = rows[0].map(s => s.trim());
+    const col = k => h.findIndex(x => x.includes(k));
+    const iJ = col("JAN"), iN = col("商品名"), iL = col("保管場所"), iM = col("メモ"), iI = col("画像");
+    items = rows.slice(1).filter(r => norm(r[iJ])).map(r => ({
+      jan: norm(r[iJ]), name: r[iN] || "", loc: r[iL] || "",
+      memo: iM >= 0 ? r[iM] : "", img: iI >= 0 ? r[iI] : ""
+    }));
+    $("status").textContent = `${items.length}商品を読み込みました（${new Date().toLocaleTimeString("ja-JP")}）`;
+  } catch (e) {
+    $("status").textContent = "データを読み込めませんでした。電波を確認して再読み込みしてください。";
+  }
+}
+
+function esc(s) { return String(s).replace(/[&<>"]/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;" }[c])); }
+
+function show(item, code) {
+  $("list").innerHTML = "";
+  if (!item) {
+    $("result").innerHTML = `<div class="card err"><div class="name">登録がない商品です</div>
+      <div class="jan">JAN: ${esc(code)}</div><div class="memo">責任者に伝えてください。</div></div>`;
+    return;
+  }
+  $("result").innerHTML = `<div class="card">
+    ${item.img ? `<img src="${esc(item.img)}" alt="">` : ""}
+    <div class="label">商品名</div><div class="name">${esc(item.name)}</div>
+    <div class="label">ストックの場所</div>
+    <div class="loc">${esc(item.loc || "未設定")}</div>
+    ${item.memo ? `<div class="memo">📝 ${esc(item.memo)}</div>` : ""}
+    <div class="jan">JAN: ${esc(item.jan)}</div></div>`;
+  if (navigator.vibrate) navigator.vibrate(80);
+  window.scrollTo({ top: 0, behavior: "smooth" });
+}
+
+function lookup(code) {
+  const c = norm(code);
+  show(items.find(x => x.jan === c), c);
+}
+
+/* カメラスキャン */
+let scanner = null;
+const formats = () => [
+  Html5QrcodeSupportedFormats.EAN_13, Html5QrcodeSupportedFormats.EAN_8,
+  Html5QrcodeSupportedFormats.UPC_A, Html5QrcodeSupportedFormats.CODE_128
+];
+async function startScan() {
+  $("result").innerHTML = "";
+  $("reader").classList.remove("hidden"); $("btnStop").classList.remove("hidden");
+  $("btnScan").classList.add("hidden");
+  scanner = new Html5Qrcode("reader", { formatsToSupport: formats() });
+  try {
+    await scanner.start({ facingMode: "environment" },
+      { fps: 10, qrbox: { width: 280, height: 140 } },
+      async text => { await stopScan(); lookup(text); });
+  } catch (e) {
+    await stopScan();
+    $("result").innerHTML = `<div class="card err"><div class="name">カメラを起動できません</div>
+      <div class="memo">カメラの許可を「許可」にするか、下の「写真から読み取る」を使ってください。</div></div>`;
+  }
+}
+async function stopScan() {
+  if (scanner) { try { await scanner.stop(); } catch (e) {} try { scanner.clear(); } catch (e) {} scanner = null; }
+  $("reader").classList.add("hidden"); $("btnStop").classList.add("hidden");
+  $("btnScan").classList.remove("hidden");
+}
+$("btnScan").onclick = startScan;
+$("btnStop").onclick = stopScan;
+
+/* 写真から読み取り */
+$("photo").onchange = async e => {
+  const f = e.target.files[0]; if (!f) return;
+  const tmp = new Html5Qrcode("reader", { formatsToSupport: formats() });
+  try { lookup(await tmp.scanFile(f, false)); }
+  catch (err) { show(null, "読み取れませんでした（もう一度近づけて撮影）"); }
+  e.target.value = "";
+};
+
+/* 手入力・商品名検索 */
+$("q").oninput = () => {
+  const v = $("q").value.trim();
+  if (!v) { $("list").innerHTML = ""; return; }
+  const n = norm(v);
+  if (n.length >= 8) { const hit = items.find(x => x.jan === n); if (hit) { show(hit); $("q").value = ""; return; } }
+  const hits = items.filter(x => x.name.includes(v) || (n && x.jan.includes(n))).slice(0, 20);
+  $("list").innerHTML = hits.map((x, i) => `<button data-i="${items.indexOf(x)}">${esc(x.name)}<br><small>${esc(x.loc || "未設定")}</small></button>`).join("");
+  $("list").querySelectorAll("button").forEach(b => b.onclick = () => { show(items[b.dataset.i]); $("q").value = ""; });
+};
+
+loadData();
+</script>
+</body>
+</html>
